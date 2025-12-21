@@ -1,11 +1,9 @@
-import * as pdfjsLib from 'pdfjs-dist'
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { createCanvas } from 'canvas'
 
-// Set the worker source
+// Disable worker for Node.js environment (server-side)
 if (typeof window === 'undefined') {
-  // Node.js environment
-  const pdfjsWorker = require('pdfjs-dist/build/pdf.worker.js')
-  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
+  pdfjsLib.GlobalWorkerOptions.workerSrc = ''
 }
 
 export interface PDFPage {
@@ -19,6 +17,9 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
   try {
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(pdfBuffer),
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      useSystemFonts: true,
     })
 
     const pdf = await loadingTask.promise
@@ -30,7 +31,7 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
 
       // Create canvas
       const canvas = createCanvas(viewport.width, viewport.height)
-      const context = canvas.getContext('2d')
+      const context = canvas.getContext('2d') as any
 
       const renderContext = {
         canvasContext: context,
@@ -40,7 +41,8 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
       await page.render(renderContext).promise
 
       // Convert to base64
-      const imageBase64 = canvas.toDataURL('image/png').split(',')[1]
+      const imageData = canvas.toBuffer('image/png')
+      const imageBase64 = imageData.toString('base64')
 
       pages.push({
         pageNumber: pageNum,

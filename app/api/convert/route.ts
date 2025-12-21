@@ -3,14 +3,9 @@ import { extractPDFPages } from '@/lib/pdf-processor'
 import { OCRService } from '@/lib/ocr'
 import { generateEPUB } from '@/lib/epub-generator'
 
-export const config = {
-  api: {
-    bodyParser: false,
-  },
-}
-
 // Increase the max duration for Vercel serverless functions
 export const maxDuration = 300 // 5 minutes
+export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
   try {
@@ -67,7 +62,7 @@ export async function POST(request: NextRequest) {
     console.log('EPUB generation completed')
 
     // Return the EPUB file
-    return new NextResponse(epubBuffer, {
+    return new NextResponse(new Uint8Array(epubBuffer), {
       headers: {
         'Content-Type': 'application/epub+zip',
         'Content-Disposition': `attachment; filename="${file.name.replace('.pdf', '.epub')}"`,
