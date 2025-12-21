@@ -31,10 +31,13 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
 
       // Create canvas
       const canvas = createCanvas(viewport.width, viewport.height)
-      const context = canvas.getContext('2d') as any
+      const context = canvas.getContext('2d')
 
+      // Note: Using 'as any' here because the node-canvas CanvasRenderingContext2D type
+      // is not fully compatible with the browser CanvasRenderingContext2D type expected by pdfjs,
+      // but they are functionally compatible for rendering purposes.
       const renderContext = {
-        canvasContext: context,
+        canvasContext: context as any,
         viewport: viewport,
       }
 

@@ -7,10 +7,16 @@ export interface EPUBMetadata {
   language: string
 }
 
+interface Chapter {
+  title: string
+  content: string
+  chapterNumber: number
+}
+
 export class EPUBGenerator {
   private zip: JSZip
   private metadata: EPUBMetadata
-  private content: string[]
+  private content: Chapter[]
 
   constructor(metadata: EPUBMetadata) {
     this.zip = new JSZip()
@@ -23,7 +29,7 @@ export class EPUBGenerator {
       title,
       content,
       chapterNumber,
-    } as any)
+    })
   }
 
   async generate(): Promise<Buffer> {
@@ -69,11 +75,11 @@ export class EPUBGenerator {
   }
 
   private generateContentOpf(): string {
-    const manifest = this.content.map((c: any) => 
+    const manifest = this.content.map((c: Chapter) => 
       `    <item id="chapter${c.chapterNumber}" href="chapter${c.chapterNumber}.xhtml" media-type="application/xhtml+xml"/>`
     ).join('\n')
 
-    const spine = this.content.map((c: any) => 
+    const spine = this.content.map((c: Chapter) => 
       `    <itemref idref="chapter${c.chapterNumber}"/>`
     ).join('\n')
 
@@ -97,7 +103,7 @@ ${spine}
   }
 
   private generateTocNcx(): string {
-    const navPoints = this.content.map((c: any, index) => `
+    const navPoints = this.content.map((c: Chapter, index) => `
     <navPoint id="navPoint-${index + 1}" playOrder="${index + 1}">
       <navLabel>
         <text>${this.escapeXml(c.title)}</text>
