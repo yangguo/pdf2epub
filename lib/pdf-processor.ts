@@ -1,9 +1,10 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { createCanvas } from 'canvas'
+import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs'
+import { createCanvas } from '@napi-rs/canvas'
 
-// Disable worker for Node.js environment (server-side)
+// Set up Node.js environment for pdfjs-dist
 if (typeof window === 'undefined') {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = ''
+  ;(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker
 }
 
 export interface PDFPage {
