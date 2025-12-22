@@ -1,11 +1,11 @@
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs'
-import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs'
-import { createCanvas } from '@napi-rs/canvas'
+import { exec } from 'child_process'
+import { promisify } from 'util'
+import * as fs from 'fs/promises'
+import * as path from 'path'
+import * as os from 'os'
+import sharp from 'sharp'
 
-// Set up Node.js environment for pdfjs-dist
-if (typeof window === 'undefined') {
-  ;(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker
-}
+const execAsync = promisify(exec)
 
 export interface PDFPage {
   pageNumber: number
@@ -15,44 +15,39 @@ export interface PDFPage {
 }
 
 export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
-  try {
-    const loadingTask = pdfjsLib.getDocument({
-      data: new Uint8Array(pdfBuffer),
-      useWorkerFetch: false,
-      isEvalSupported: false,
-      useSystemFonts: true,
-    })
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdf2epub-'))
 
-    const pdf = await loadingTask.promise
+  try {
+    const pdfPath = path.join(tempDir, 'input.pdf')
+    const outputPrefix = path.join(tempDir, 'page')
+
+    await fs.writeFile(pdfPath, pdfBuffer)
+
+    // Use pdftoppm to convert PDF pages to PNG images (200 DPI for good quality)
+    await execAsync(`pdftoppm -png -r 200 "${pdfPath}" "${outputPrefix}"`)
+
+    // Read all generated images
+    const files = await fs.readdir(tempDir)
+    const imageFiles = files
+      .filter(f => f.startsWith('page-') && f.endsWith('.png'))
+      .sort((a, b) => {
+        const numA = parseInt(a.match(/page-(\d+)\.png/)?.[1] || '0')
+        const numB = parseInt(b.match(/page-(\d+)\.png/)?.[1] || '0')
+        return numA - numB
+      })
+
     const pages: PDFPage[] = []
 
-    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-      const page = await pdf.getPage(pageNum)
-      const viewport = page.getViewport({ scale: 2.0 })
-
-      // Create canvas
-      const canvas = createCanvas(viewport.width, viewport.height)
-      const context = canvas.getContext('2d')
-
-      // Note: Using 'as any' here because the node-canvas CanvasRenderingContext2D type
-      // is not fully compatible with the browser CanvasRenderingContext2D type expected by pdfjs,
-      // but they are functionally compatible for rendering purposes.
-      const renderContext = {
-        canvasContext: context as any,
-        viewport: viewport,
-      }
-
-      await page.render(renderContext).promise
-
-      // Convert to base64
-      const imageData = canvas.toBuffer('image/png')
-      const imageBase64 = imageData.toString('base64')
+    for (let i = 0; i < imageFiles.length; i++) {
+      const imagePath = path.join(tempDir, imageFiles[i])
+      const imageBuffer = await fs.readFile(imagePath)
+      const metadata = await sharp(imageBuffer).metadata()
 
       pages.push({
-        pageNumber: pageNum,
-        imageBase64,
-        width: viewport.width,
-        height: viewport.height,
+        pageNumber: i + 1,
+        imageBase64: imageBuffer.toString('base64'),
+        width: metadata.width || 0,
+        height: metadata.height || 0,
       })
     }
 
@@ -60,5 +55,8 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
   } catch (error) {
     console.error('Error extracting PDF pages:', error)
     throw new Error('Failed to extract PDF pages')
+  } finally {
+    // Cleanup temp directory
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {})
   }
 }

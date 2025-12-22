@@ -1,5 +1,5 @@
 import JSZip from 'jszip'
-import { OCRResult } from './ocr'
+import { marked } from 'marked'
 
 export interface EPUBMetadata {
   title: string
@@ -7,28 +7,35 @@ export interface EPUBMetadata {
   language: string
 }
 
-interface Chapter {
+export interface EPUBPage {
+  pageNumber: number
+  text: string
+  imageBase64?: string
+  width?: number
+  height?: number
+}
+
+interface PageEntry extends EPUBPage {
   title: string
-  content: string
-  chapterNumber: number
 }
 
 export class EPUBGenerator {
   private zip: JSZip
   private metadata: EPUBMetadata
-  private content: Chapter[]
+  private pages: PageEntry[]
+  private bookId: string
 
   constructor(metadata: EPUBMetadata) {
     this.zip = new JSZip()
     this.metadata = metadata
-    this.content = []
+    this.pages = []
+    this.bookId = this.generateUUID()
   }
 
-  addChapter(title: string, content: string, chapterNumber: number) {
-    this.content.push({
-      title,
-      content,
-      chapterNumber,
+  addPage(page: EPUBPage) {
+    this.pages.push({
+      ...page,
+      title: `Page ${page.pageNumber}`,
     })
   }
 
@@ -43,11 +50,22 @@ export class EPUBGenerator {
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>`
-    
+
     this.zip.folder('META-INF')!.file('container.xml', containerXml)
 
     // Create OEBPS folder
     const oebps = this.zip.folder('OEBPS')!
+    const imagesFolder = this.ensureImagesFolder(oebps)
+
+    // Add images
+    this.pages.forEach((page) => {
+      if (!page.imageBase64 || !imagesFolder) {
+        return
+      }
+
+      const imageBuffer = Buffer.from(page.imageBase64, 'base64')
+      imagesFolder.file(this.getImageAssetName(page.pageNumber), imageBuffer)
+    })
 
     // Add content.opf
     const contentOpf = this.generateContentOpf()
@@ -57,10 +75,14 @@ export class EPUBGenerator {
     const tocNcx = this.generateTocNcx()
     oebps.file('toc.ncx', tocNcx)
 
-    // Add chapters
-    this.content.forEach((chapter: any) => {
-      const chapterHtml = this.generateChapterHtml(chapter.title, chapter.content)
-      oebps.file(`chapter${chapter.chapterNumber}.xhtml`, chapterHtml)
+    // Add nav.xhtml for EPUB3 readers
+    const navDoc = this.generateNavDocument()
+    oebps.file('nav.xhtml', navDoc)
+
+    // Add pages
+    this.pages.forEach((page) => {
+      const pageHtml = this.generatePageHtml(page)
+      oebps.file(`page${page.pageNumber}.xhtml`, pageHtml)
     })
 
     // Generate EPUB
@@ -68,20 +90,44 @@ export class EPUBGenerator {
       type: 'nodebuffer',
       mimeType: 'application/epub+zip',
       compression: 'DEFLATE',
-      compressionOptions: { level: 9 }
+      compressionOptions: { level: 9 },
     })
 
     return buffer
   }
 
-  private generateContentOpf(): string {
-    const manifest = this.content.map((c: Chapter) => 
-      `    <item id="chapter${c.chapterNumber}" href="chapter${c.chapterNumber}.xhtml" media-type="application/xhtml+xml"/>`
-    ).join('\n')
+  private ensureImagesFolder(oebps: JSZip): JSZip | null {
+    const hasImages = this.pages.some((page) => page.imageBase64)
+    if (!hasImages) {
+      return null
+    }
 
-    const spine = this.content.map((c: Chapter) => 
-      `    <itemref idref="chapter${c.chapterNumber}"/>`
-    ).join('\n')
+    return oebps.folder('images')!
+  }
+
+  private generateContentOpf(): string {
+    const pageItems = this.pages
+      .map(
+        (page) =>
+          `    <item id="page${page.pageNumber}" href="page${page.pageNumber}.xhtml" media-type="application/xhtml+xml"/>`
+      )
+      .join('\n')
+
+    const navItem = `    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`
+
+    const imageItems = this.pages
+      .filter((page) => page.imageBase64)
+      .map(
+        (page) =>
+          `    <item id="img${page.pageNumber}" href="${this.getImageFileName(page.pageNumber)}" media-type="image/png"/>`
+      )
+      .join('\n')
+
+    const manifestItems = [navItem, pageItems, imageItems].filter(Boolean).join('\n')
+
+    const spineItems = this.pages
+      .map((page) => `    <itemref idref="page${page.pageNumber}"/>`)
+      .join('\n')
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
@@ -89,32 +135,36 @@ export class EPUBGenerator {
     <dc:title>${this.escapeXml(this.metadata.title)}</dc:title>
     <dc:creator>${this.escapeXml(this.metadata.author)}</dc:creator>
     <dc:language>${this.metadata.language}</dc:language>
-    <dc:identifier id="bookid">urn:uuid:${this.generateUUID()}</dc:identifier>
+    <dc:identifier id="bookid">urn:uuid:${this.bookId}</dc:identifier>
     <meta property="dcterms:modified">${new Date().toISOString().split('.')[0]}Z</meta>
   </metadata>
   <manifest>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-${manifest}
+${manifestItems}
   </manifest>
   <spine toc="ncx">
-${spine}
+${spineItems}
   </spine>
 </package>`
   }
 
   private generateTocNcx(): string {
-    const navPoints = this.content.map((c: Chapter, index) => `
+    const navPoints = this.pages
+      .map(
+        (page, index) => `
     <navPoint id="navPoint-${index + 1}" playOrder="${index + 1}">
       <navLabel>
-        <text>${this.escapeXml(c.title)}</text>
+        <text>${this.escapeXml(page.title)}</text>
       </navLabel>
-      <content src="chapter${c.chapterNumber}.xhtml"/>
-    </navPoint>`).join('')
+      <content src="page${page.pageNumber}.xhtml"/>
+    </navPoint>`
+      )
+      .join('')
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head>
-    <meta name="dtb:uid" content="urn:uuid:${this.generateUUID()}"/>
+    <meta name="dtb:uid" content="urn:uuid:${this.bookId}"/>
     <meta name="dtb:depth" content="1"/>
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
@@ -127,56 +177,162 @@ ${spine}
 </ncx>`
   }
 
-  private generateChapterHtml(title: string, content: string): string {
+  private generateNavDocument(): string {
+    const navItems = this.pages
+      .map(
+        (page) =>
+          `      <li><a href="page${page.pageNumber}.xhtml">${this.escapeXml(page.title)}</a></li>`
+      )
+      .join('\n')
+
     return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head>
-  <title>${this.escapeXml(title)}</title>
+  <meta charset="UTF-8" />
+  <title>${this.escapeXml(this.metadata.title)}</title>
+</head>
+<body>
+  <nav epub:type="toc">
+    <h1>${this.escapeXml(this.metadata.title)}</h1>
+    <ol>
+${navItems}
+    </ol>
+  </nav>
+</body>
+</html>`
+  }
+
+  private generatePageHtml(page: PageEntry): string {
+    const textMarkup = this.formatContent(page.text)
+    const imageMarkup = page.imageBase64
+      ? `<div class="page-image"><img src="${this.getImageFileName(page.pageNumber)}" alt="${this.escapeXml(page.title)}" /></div>\n`
+      : ''
+
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head>
+  <meta charset="UTF-8" />
+  <title>${this.escapeXml(page.title)}</title>
   <style>
     body {
       font-family: Georgia, serif;
       line-height: 1.6;
       margin: 1em;
     }
-    h1 {
-      font-size: 1.8em;
+    .page-image {
+      margin-bottom: 1.5em;
+    }
+    .page-image img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      margin-top: 1em;
       margin-bottom: 0.5em;
     }
+    h1 { font-size: 1.5em; }
+    h2 { font-size: 1.3em; }
+    h3 { font-size: 1.1em; }
     p {
-      text-indent: 1.5em;
       margin: 0.5em 0;
-    }
-    p:first-of-type {
       text-indent: 0;
+    }
+    ul, ol {
+      margin: 0.5em 0;
+      padding-left: 2em;
+    }
+    li {
+      margin: 0.25em 0;
+    }
+    table {
+      border-collapse: collapse;
+      margin: 1em 0;
+      width: 100%;
+    }
+    th, td {
+      border: 1px solid #ccc;
+      padding: 0.5em;
+      text-align: left;
+    }
+    th {
+      background-color: #f5f5f5;
+    }
+    blockquote {
+      margin: 1em 0;
+      padding-left: 1em;
+      border-left: 3px solid #ccc;
+      color: #666;
+    }
+    code {
+      font-family: monospace;
+      background-color: #f5f5f5;
+      padding: 0.1em 0.3em;
+    }
+    pre {
+      background-color: #f5f5f5;
+      padding: 1em;
+      overflow-x: auto;
+    }
+    img {
+      max-width: 100%;
+      height: auto;
     }
   </style>
 </head>
 <body>
-  <h1>${this.escapeXml(title)}</h1>
-  ${this.formatContent(content)}
+${imageMarkup}${textMarkup}
 </body>
 </html>`
   }
 
+  private getImageFileName(pageNumber: number): string {
+    return `images/page${pageNumber}.png`
+  }
+
+  private getImageAssetName(pageNumber: number): string {
+    return `page${pageNumber}.png`
+  }
+
+  private getImageSizeAttributes(page: EPUBPage): string {
+    const width = typeof page.width === 'number' ? Math.round(page.width) : null
+    const height = typeof page.height === 'number' ? Math.round(page.height) : null
+
+    if (!width || !height) {
+      return ''
+    }
+
+    return ` width="${width}" height="${height}"`
+  }
+
   private formatContent(text: string): string {
-    // Split into paragraphs and wrap in <p> tags
-    const paragraphs = text
-      .split(/\n\n+/)
-      .filter(p => p.trim())
-      .map(p => `  <p>${this.escapeXml(p.trim())}</p>`)
-      .join('\n')
-    
-    return paragraphs
+    if (!text.trim()) {
+      return ''
+    }
+
+    // Convert markdown to HTML using marked
+    const html = marked.parse(text, { async: false }) as string
+
+    // The output from marked is already HTML, just return it
+    return html
   }
 
   private escapeXml(str: string): string {
-    return str
+    return this.stripInvalidXmlChars(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&apos;')
+  }
+
+  private stripInvalidXmlChars(str: string): string {
+    return str.replace(
+      /[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD]/g,
+      ''
+    )
   }
 
   private generateUUID(): string {
@@ -189,21 +345,13 @@ ${spine}
 }
 
 export async function generateEPUB(
-  ocrResults: OCRResult[],
+  pages: EPUBPage[],
   metadata: EPUBMetadata
 ): Promise<Buffer> {
   const generator = new EPUBGenerator(metadata)
+  const sortedPages = [...pages].sort((a, b) => a.pageNumber - b.pageNumber)
 
-  // Group pages into chapters (every 10 pages or customize based on content)
-  const pagesPerChapter = 10
-  for (let i = 0; i < ocrResults.length; i += pagesPerChapter) {
-    const chapterPages = ocrResults.slice(i, i + pagesPerChapter)
-    const chapterNumber = Math.floor(i / pagesPerChapter) + 1
-    const chapterTitle = `Chapter ${chapterNumber}`
-    const chapterContent = chapterPages.map(page => page.text).join('\n\n')
-
-    generator.addChapter(chapterTitle, chapterContent, chapterNumber)
-  }
+  sortedPages.forEach((page) => generator.addPage(page))
 
   return await generator.generate()
 }

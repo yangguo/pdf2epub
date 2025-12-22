@@ -51,9 +51,21 @@ export async function POST(request: NextRequest) {
     const ocrResults = await ocrService.extractTextBatch(images)
     console.log('OCR extraction completed')
 
+    const textByPage = new Map(
+      ocrResults.map((result) => [result.pageNumber, result.text])
+    )
+
+    const epubPages = pages.map((page) => ({
+      pageNumber: page.pageNumber,
+      text: textByPage.get(page.pageNumber) || '',
+      imageBase64: page.imageBase64,
+      width: page.width,
+      height: page.height,
+    }))
+
     // Generate EPUB
     console.log('Generating EPUB...')
-    const epubBuffer = await generateEPUB(ocrResults, {
+    const epubBuffer = await generateEPUB(epubPages, {
       title: file.name.replace('.pdf', ''),
       author: 'Unknown Author',
       language: 'en',
