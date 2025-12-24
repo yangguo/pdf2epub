@@ -17,6 +17,8 @@ export interface EPUBPage {
 
 interface PageEntry extends EPUBPage {
   title: string
+  id: string
+  href: string
 }
 
 export class EPUBGenerator {
@@ -33,10 +35,32 @@ export class EPUBGenerator {
   }
 
   addPage(page: EPUBPage) {
-    this.pages.push({
-      ...page,
-      title: `Page ${page.pageNumber}`,
-    })
+    const hasText = page.text.trim().length > 0
+    const hasImage = Boolean(page.imageBase64)
+    const baseTitle = `Page ${page.pageNumber}`
+    const baseId = `page${page.pageNumber}`
+
+    if (hasImage) {
+      this.pages.push({
+        ...page,
+        text: '',
+        title: `${baseTitle} (Image)`,
+        id: `${baseId}-image`,
+        href: `page${page.pageNumber}-image.xhtml`,
+      })
+    }
+
+    if (hasText || !hasImage) {
+      const suffix = hasImage ? '-text' : ''
+
+      this.pages.push({
+        ...page,
+        imageBase64: undefined,
+        title: hasImage ? `${baseTitle} (Text)` : baseTitle,
+        id: `${baseId}${suffix}`,
+        href: `page${page.pageNumber}${suffix}.xhtml`,
+      })
+    }
   }
 
   async generate(): Promise<Buffer> {
@@ -82,7 +106,7 @@ export class EPUBGenerator {
     // Add pages
     this.pages.forEach((page) => {
       const pageHtml = this.generatePageHtml(page)
-      oebps.file(`page${page.pageNumber}.xhtml`, pageHtml)
+      oebps.file(page.href, pageHtml)
     })
 
     // Generate EPUB
@@ -109,7 +133,7 @@ export class EPUBGenerator {
     const pageItems = this.pages
       .map(
         (page) =>
-          `    <item id="page${page.pageNumber}" href="page${page.pageNumber}.xhtml" media-type="application/xhtml+xml"/>`
+          `    <item id="${page.id}" href="${page.href}" media-type="application/xhtml+xml"/>`
       )
       .join('\n')
 
@@ -126,7 +150,7 @@ export class EPUBGenerator {
     const manifestItems = [navItem, pageItems, imageItems].filter(Boolean).join('\n')
 
     const spineItems = this.pages
-      .map((page) => `    <itemref idref="page${page.pageNumber}"/>`)
+      .map((page) => `    <itemref idref="${page.id}"/>`)
       .join('\n')
 
     return `<?xml version="1.0" encoding="UTF-8"?>
@@ -156,7 +180,7 @@ ${spineItems}
       <navLabel>
         <text>${this.escapeXml(page.title)}</text>
       </navLabel>
-      <content src="page${page.pageNumber}.xhtml"/>
+      <content src="${page.href}"/>
     </navPoint>`
       )
       .join('')
@@ -181,7 +205,7 @@ ${spineItems}
     const navItems = this.pages
       .map(
         (page) =>
-          `      <li><a href="page${page.pageNumber}.xhtml">${this.escapeXml(page.title)}</a></li>`
+          `      <li><a href="${page.href}">${this.escapeXml(page.title)}</a></li>`
       )
       .join('\n')
 
