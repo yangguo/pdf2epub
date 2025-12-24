@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { extractPDFPages } from '@/lib/pdf-processor'
 import { OCRService } from '@/lib/ocr'
-import { generateEPUB } from '@/lib/epub-generator'
+import { generateEPUB, type EPUBPage } from '@/lib/epub-generator'
+import { extractFigureImages } from '@/lib/figure-extractor'
 
 // Increase the max duration for Vercel serverless functions
 export const maxDuration = 300 // 5 minutes
@@ -43,25 +44,39 @@ export async function POST(request: NextRequest) {
 
     // Extract text from pages using OCR
     console.log(`Starting OCR with model: ${ocrModel}`)
-    const images = pages.map(page => ({
+    const pageImages = pages.map(page => ({
       base64: page.imageBase64,
       pageNumber: page.pageNumber,
     }))
 
-    const ocrResults = await ocrService.extractTextBatch(images)
+    const ocrResults = await ocrService.extractTextBatch(pageImages)
     console.log('OCR extraction completed')
 
-    const textByPage = new Map(
-      ocrResults.map((result) => [result.pageNumber, result.text])
+    const ocrByPage = new Map(
+      ocrResults.map((result) => [result.pageNumber, result])
     )
 
-    const epubPages = pages.map((page) => ({
-      pageNumber: page.pageNumber,
-      text: textByPage.get(page.pageNumber) || '',
-      imageBase64: page.imageBase64,
-      width: page.width,
-      height: page.height,
-    }))
+    const epubPages: EPUBPage[] = []
+
+    for (const page of pages) {
+      const ocrResult = ocrByPage.get(page.pageNumber)
+      const figures = ocrResult?.figures || []
+      const figureImages = figures.length
+        ? await extractFigureImages({
+            pageImageBase64: page.imageBase64,
+            pageWidth: page.width,
+            pageHeight: page.height,
+            figures,
+            pageNumber: page.pageNumber,
+          })
+        : []
+
+      epubPages.push({
+        pageNumber: page.pageNumber,
+        text: ocrResult?.text || '',
+        images: figureImages,
+      })
+    }
 
     // Generate EPUB
     console.log('Generating EPUB...')

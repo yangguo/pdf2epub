@@ -7,12 +7,19 @@ export interface EPUBMetadata {
   language: string
 }
 
+export interface EPUBImage {
+  id: string
+  fileName: string
+  base64: string
+  width?: number
+  height?: number
+  alt?: string
+}
+
 export interface EPUBPage {
   pageNumber: number
   text: string
-  imageBase64?: string
-  width?: number
-  height?: number
+  images?: EPUBImage[]
 }
 
 interface PageEntry extends EPUBPage {
@@ -36,27 +43,27 @@ export class EPUBGenerator {
 
   addPage(page: EPUBPage) {
     const hasText = page.text.trim().length > 0
-    const hasImage = Boolean(page.imageBase64)
+    const hasImages = (page.images || []).length > 0
     const baseTitle = `Page ${page.pageNumber}`
     const baseId = `page${page.pageNumber}`
 
-    if (hasImage) {
+    if (hasImages) {
       this.pages.push({
         ...page,
         text: '',
-        title: `${baseTitle} (Image)`,
-        id: `${baseId}-image`,
-        href: `page${page.pageNumber}-image.xhtml`,
+        title: `${baseTitle} (Images)`,
+        id: `${baseId}-images`,
+        href: `page${page.pageNumber}-images.xhtml`,
       })
     }
 
-    if (hasText || !hasImage) {
-      const suffix = hasImage ? '-text' : ''
+    if (hasText || !hasImages) {
+      const suffix = hasImages ? '-text' : ''
 
       this.pages.push({
         ...page,
-        imageBase64: undefined,
-        title: hasImage ? `${baseTitle} (Text)` : baseTitle,
+        images: [],
+        title: hasImages ? `${baseTitle} (Text)` : baseTitle,
         id: `${baseId}${suffix}`,
         href: `page${page.pageNumber}${suffix}.xhtml`,
       })
@@ -83,12 +90,14 @@ export class EPUBGenerator {
 
     // Add images
     this.pages.forEach((page) => {
-      if (!page.imageBase64 || !imagesFolder) {
+      if (!imagesFolder || !page.images?.length) {
         return
       }
 
-      const imageBuffer = Buffer.from(page.imageBase64, 'base64')
-      imagesFolder.file(this.getImageAssetName(page.pageNumber), imageBuffer)
+      page.images.forEach((image) => {
+        const imageBuffer = Buffer.from(image.base64, 'base64')
+        imagesFolder.file(image.fileName, imageBuffer)
+      })
     })
 
     // Add content.opf
@@ -121,7 +130,7 @@ export class EPUBGenerator {
   }
 
   private ensureImagesFolder(oebps: JSZip): JSZip | null {
-    const hasImages = this.pages.some((page) => page.imageBase64)
+    const hasImages = this.pages.some((page) => (page.images || []).length > 0)
     if (!hasImages) {
       return null
     }
@@ -140,10 +149,10 @@ export class EPUBGenerator {
     const navItem = `    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`
 
     const imageItems = this.pages
-      .filter((page) => page.imageBase64)
+      .flatMap((page) => page.images || [])
       .map(
-        (page) =>
-          `    <item id="img${page.pageNumber}" href="${this.getImageFileName(page.pageNumber)}" media-type="image/png"/>`
+        (image) =>
+          `    <item id="${image.id}" href="images/${image.fileName}" media-type="image/png"/>`
       )
       .join('\n')
 
@@ -229,8 +238,15 @@ ${navItems}
 
   private generatePageHtml(page: PageEntry): string {
     const textMarkup = this.formatContent(page.text)
-    const imageMarkup = page.imageBase64
-      ? `<div class="page-image"><img src="${this.getImageFileName(page.pageNumber)}" alt="${this.escapeXml(page.title)}" /></div>\n`
+    const images = page.images || []
+    const imageMarkup = images.length
+      ? `${images
+          .map((image) => {
+            const altText = image.alt || page.title
+            const sizeAttrs = this.getImageSizeAttributes(image)
+            return `<div class="page-image"><img src="images/${image.fileName}" alt="${this.escapeXml(altText)}"${sizeAttrs} /></div>`
+          })
+          .join('\n')}\n`
       : ''
 
     return `<?xml version="1.0" encoding="UTF-8"?>
@@ -312,17 +328,9 @@ ${imageMarkup}${textMarkup}
 </html>`
   }
 
-  private getImageFileName(pageNumber: number): string {
-    return `images/page${pageNumber}.png`
-  }
-
-  private getImageAssetName(pageNumber: number): string {
-    return `page${pageNumber}.png`
-  }
-
-  private getImageSizeAttributes(page: EPUBPage): string {
-    const width = typeof page.width === 'number' ? Math.round(page.width) : null
-    const height = typeof page.height === 'number' ? Math.round(page.height) : null
+  private getImageSizeAttributes(image: EPUBImage): string {
+    const width = typeof image.width === 'number' ? Math.round(image.width) : null
+    const height = typeof image.height === 'number' ? Math.round(image.height) : null
 
     if (!width || !height) {
       return ''

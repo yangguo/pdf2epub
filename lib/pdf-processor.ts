@@ -43,6 +43,7 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
 
     // Polyfill ImageData globally for pdfjs-dist
     if (typeof global.ImageData === 'undefined') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (global as any).ImageData = ImageData
     }
 
@@ -54,6 +55,7 @@ export async function extractPDFPages(pdfBuffer: Buffer): Promise<PDFPage[]> {
       const context = canvas.getContext('2d')
 
       await page.render({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         canvasContext: context as any,
         viewport,
       }).promise
